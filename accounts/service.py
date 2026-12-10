@@ -1,0 +1,450 @@
+"""Accounts, invite links and who may see what (product_definition.md, "Accounts and invite links").
+
+- An RA joins once through the staff's invite link: picks an unclaimed roster name, enters an email and password.
+  The account is created already confirmed, so no email is sent. Each name can be claimed once.
+- The admin account is made once from the command line (db/admin.py admin EMAIL), which prints nothing secret: it
+  writes a one-time set-password link to data/private/.
+- A GRD joins through a single-use GRD invite link that the admin makes in the app (or with db/admin.py). Unless the
+  link names the staffs, the GRD picks their area and then the staff they're in charge of when they create the
+  account.
+- A GRD can make a one-time password reset link for an RA (24 hours).
+- Links are long random tokens. Only a SHA-256 hash is stored, so a link is shown once, when it is made.
+
+Every check of who may do what is here, on the server. Hiding a button in the page is never the only protection.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+
+from stores.base import DEMO_TEAM, RA_PALETTE
+
+from .auth import AuthError
+
+STAFF_INVITE_DAYS = 14
+GRD_INVITE_DAYS = 14
+RESET_HOURS = 24
+MIN_PASSWORD = 8
+MAX_FAILED_SIGN_INS = 5          # per email, within the lockout window
+LOCKOUT_SECONDS = 10 * 60
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+@dataclass(frozen=True)
+class Identity:
+    user_id: str
+    email: str
+    role: str                                         # admin, grd or ra
+    team_ids: tuple[str, ...] = field(default=())     # staffs a GRD runs (all staffs for an admin)
+    ra_team: str | None = None                         # an RA's staff and roster name
+    ra_name: str | None = None
+    name: str | None = None                            # a GRD's or the admin's own name (an RA's is ra_name)
+
+    @property
+    def is_grd(self) -> bool:
+        return self.role in ("grd", "admin")
+
+
+def _ra_name(name: str) -> str:
+    """A roster name as saved: trimmed, single spaces, 1 to 60 characters."""
+    name = re.sub(r"\s+", " ", (name or "").strip())
+    if not name or len(name) > 60:
+        raise AuthError("Enter a name of 1 to 60 characters.")
+    return name
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def clean_email(email: str) -> str:
+    email = (email or "").strip().lower()
+    if not EMAIL.match(email):
+        raise AuthError("Enter a valid email address.")
+    return email
+
+
+def clean_name(name: str) -> str:
+    name = re.sub(r"\s+", " ", (name or "").strip())
+    if not name or len(name) > 80:
+        raise AuthError("Enter your name (up to 80 characters).")
+    return name
+
+
+def check_password(password: str, confirm: str | None = None) -> None:
+    if len(password or "") < MIN_PASSWORD:
+        raise AuthError(f"Use a password of at least {MIN_PASSWORD} characters.")
+    if confirm is not None and password != confirm:
+        raise AuthError("The two passwords don't match.")
+
+
+class AccountService:
+    def __init__(self, store, auth):
+        self.store = store
+        self.auth = auth
+        self._failures: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    # ---- sign-in -----------------------------------------------------------------------------------------------
+    def _locked_out(self, email: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            recent = [t for t in self._failures.get(email, []) if now - t < LOCKOUT_SECONDS]
+            self._failures[email] = recent
+            return len(recent) >= MAX_FAILED_SIGN_INS
+
+    def _record_failure(self, email: str) -> None:
+        with self._lock:
+            self._failures.setdefault(email, []).append(time.monotonic())
+
+    def identity(self, user_id: str) -> Identity | None:
+        """Who this account is now, or None if it may not sign in (no account, or its roster name was removed)."""
+        acct = self.store.get_account(user_id)
+        if acct is None:
+            return None
+        name = acct.get("display_name")
+        if acct["role"] == "admin":
+            return Identity(user_id, acct["email"], "admin", tuple(t["id"] for t in self.store.teams()), name=name)
+        if acct["role"] == "grd":
+            return Identity(user_id, acct["email"], "grd", tuple(self.store.grd_teams(user_id)), name=name)
+        claim = self.store.ra_claim(user_id)
+        if claim is None:
+            return None
+        return Identity(user_id, acct["email"], "ra", ra_team=claim[0], ra_name=claim[1])
+
+    def sign_in(self, email: str, password: str) -> Identity:
+        email = clean_email(email)
+        if self._locked_out(email):
+            raise AuthError("Too many wrong passwords. Wait 10 minutes and try again.")
+        user_id = self.auth.sign_in(email, password or "")
+        ident = self.identity(user_id) if user_id else None
+        if ident is None:
+            self._record_failure(email)
+            raise AuthError("That email and password don't match an account.")
+        with self._lock:
+            self._failures.pop(email, None)
+        return ident
+
+    # ---- links -------------------------------------------------------------------------------------------------
+    def read_link(self, token: str) -> dict | None:
+        """The link's details if it can still be used, otherwise None."""
+        if not token or len(token) > 200:
+            return None
+        inv = self.store.find_invite(hash_token(token))
+        now = datetime.now(timezone.utc)
+        if inv is None or inv["revoked_at"] is not None or inv["expires_at"] <= now:
+            return None
+        if inv["kind"] in ("grd", "reset", "claim") and inv["used_at"] is not None:
+            return None
+        if inv["kind"] in ("staff", "claim"):
+            inv["team"] = self.store.team(inv["team_id"])
+            inv["open_names"] = [r["name"] for r in self.store.roster_detail(inv["team_id"])
+                                 if r["active"] and r["user_id"] is None
+                                 and (inv["kind"] == "staff" or r["name"] == inv.get("ra_name"))]
+            inv["open_colors"] = self.open_colors(inv["team_id"])
+        return inv
+
+    def open_colors(self, team_id: str) -> dict[str, str]:
+        """{hex: name} of the calendar colours nobody on the staff has picked, in palette order."""
+        taken = set(self.store.ra_color_choices(team_id).values())
+        return {c: n for c, n in RA_PALETTE.items() if c not in taken}
+
+    def join_staff(self, token: str, name: str, email: str, password: str, confirm: str,
+                   color: str | None = None) -> Identity:
+        """An RA claims a roster name through the staff's invite link (or a one-time link for their name, made when
+        they took over another RA's spot), and picks their calendar colour."""
+        inv = self.read_link(token)
+        if inv is None or inv["kind"] not in ("staff", "claim"):
+            raise AuthError("This invite link has expired or was turned off. Ask your GRD for a new one.")
+        if name not in inv["open_names"]:
+            raise AuthError("That name has already been claimed. If it's yours, tell your GRD.")
+        if color is not None and color not in RA_PALETTE:
+            raise AuthError("Pick one of the colors shown.")
+        if color is not None and color not in inv["open_colors"]:
+            raise AuthError("Someone on your staff just picked that color. Choose another.")
+        email = clean_email(email)
+        check_password(password, confirm)
+        if self.store.account_by_email(email):
+            raise AuthError("That email already has an account. Sign in instead.")
+        user_id = self.auth.create_user(email, password)
+        try:
+            ok = self.store.create_ra_account(user_id, email, inv["team_id"], name)
+        except Exception:
+            self.auth.delete_user(user_id)
+            raise
+        if not ok:                                   # someone claimed the name a moment ago
+            self.auth.delete_user(user_id)
+            raise AuthError("That name was just claimed by someone else. If it's yours, tell your GRD.")
+        if inv["kind"] == "claim":
+            self.store.use_invite(inv["id"])         # a one-time link
+        if color is not None:
+            # The database refuses a colour another RA saved a moment ago; then this RA keeps a free colour picked
+            # for them, which they can't tell apart from a choice anyway.
+            self.store.set_ra_color(inv["team_id"], name, color)
+        return self.identity(user_id)
+
+    def areas(self, real_only: bool = False) -> list[str]:
+        """Area names that have at least one staff, in campus order. real_only leaves out the made-up demo area."""
+        seen = []
+        for t in self.store.teams():
+            if real_only and t["id"] == DEMO_TEAM:
+                continue
+            if t["area"] not in seen:
+                seen.append(t["area"])
+        return seen
+
+    def area_staffs(self, area: str) -> dict[str, str]:
+        """{staff id: staff name} for one area, in campus order."""
+        return {t["id"]: t["name"] for t in self.store.teams() if t["area"] == area}
+
+    def join_grd(self, token: str, email: str, password: str, confirm: str, staff: str | None = None,
+                 name: str = "") -> Identity:
+        """A GRD creates their account through a single-use GRD invite link, with their own name (so the admin can
+        see who each GRD is). If the link doesn't name the staffs, the GRD picks the staff they're in charge of."""
+        inv = self.read_link(token)
+        if inv is None or inv["kind"] != "grd":
+            raise AuthError("This GRD invite link has expired or was already used.")
+        name = clean_name(name)
+        team_ids = list(inv["team_ids"] or [])
+        if not team_ids:
+            if staff == DEMO_TEAM or staff not in {t["id"] for t in self.store.teams()}:
+                raise AuthError("Pick your area, then the staff you're in charge of.")
+            team_ids = [staff]
+        email = clean_email(email)
+        check_password(password, confirm)
+        if self.store.account_by_email(email):
+            raise AuthError("That email already has an account. Sign in instead.")
+        user_id = self.auth.create_user(email, password)
+        try:
+            ok = self.store.create_grd_account(user_id, email, team_ids, invite_id=inv["id"], display_name=name)
+        except Exception:
+            self.auth.delete_user(user_id)
+            raise
+        if not ok:
+            self.auth.delete_user(user_id)
+            raise AuthError("This GRD invite link was already used.")
+        return self.identity(user_id)
+
+    def reset_password(self, token: str, password: str, confirm: str) -> Identity:
+        inv = self.read_link(token)
+        if inv is None or inv["kind"] != "reset":
+            raise AuthError("This reset link has expired or was already used. Ask your GRD for a new one.")
+        check_password(password, confirm)
+        if not self.store.use_invite(inv["id"]):
+            raise AuthError("This reset link has expired or was already used. Ask your GRD for a new one.")
+        self.auth.set_password(inv["user_id"], password)
+        ident = self.identity(inv["user_id"])
+        if ident is None:
+            raise AuthError("This account can no longer sign in. Ask your GRD.")
+        return ident
+
+    # ---- GRD: team setup ---------------------------------------------------------------------------------------
+    def _require_team(self, who: Identity, team_id: str) -> None:
+        if not who.is_grd or team_id not in who.team_ids:
+            raise PermissionError("You don't run this staff.")
+
+    def roster_detail(self, who: Identity, team_id: str) -> list[dict]:
+        self._require_team(who, team_id)
+        return self.store.roster_detail(team_id)
+
+    def add_ra(self, who: Identity, team_id: str, name: str) -> str:
+        self._require_team(who, team_id)
+        name = _ra_name(name)
+        self.store.add_ra(team_id, name)
+        return name
+
+    def replace_ra(self, who: Identity, team_id: str, old: str, new: str) -> dict:
+        """A new RA takes over a leaving RA's spot: old's account is deleted and old leaves the roster (their past
+        calendars keep their name), and new joins the roster with old's catch-up balances and year-to-date nights.
+        Entering old's own name again only resets their sign-in. Returns {"name", "token"}: the token of a one-time
+        link (14 days) the new RA joins with, choosing their own email and password."""
+        self._require_team(who, team_id)
+        row = self._roster_row(team_id, old)
+        if not row["active"]:
+            raise AuthError(f"{old} isn't on the roster anymore.")
+        new = _ra_name(new)
+        if new != old and any(r["name"] == new for r in self.store.roster_detail(team_id)):
+            raise AuthError(f"{new} is already a name on this staff, now or earlier. Add a last initial to tell them "
+                            "apart.")
+        if row["user_id"]:
+            self._delete_account(row["user_id"])
+        if new != old:
+            self.store.replace_ra(team_id, old, new)
+        token = new_token()
+        self.store.add_invite("claim", hash_token(token),
+                              datetime.now(timezone.utc) + timedelta(days=STAFF_INVITE_DAYS),
+                              team_id=team_id, ra_name=new, created_by=who.user_id)
+        return {"name": new, "token": token}
+
+    def remove_ra(self, who: Identity, team_id: str, name: str) -> None:
+        """Take a name off the roster and remove its account, if any."""
+        self._require_team(who, team_id)
+        row = self._roster_row(team_id, name)
+        if row["user_id"]:
+            self._delete_account(row["user_id"])
+        self.store.deactivate_ra(team_id, name)
+
+    def remove_claim(self, who: Identity, team_id: str, name: str) -> None:
+        """Remove the account that claimed a name, which frees the name again."""
+        self._require_team(who, team_id)
+        row = self._roster_row(team_id, name)
+        if not row["user_id"]:
+            raise AuthError(f"{name} hasn't been claimed.")
+        self._delete_account(row["user_id"])
+
+    def _delete_account(self, user_id: str) -> None:
+        self.auth.delete_user(user_id)               # first, so a failure leaves the account working as it was
+        self.store.delete_account(user_id)
+
+    def _roster_row(self, team_id: str, name: str) -> dict:
+        for row in self.store.roster_detail(team_id):
+            if row["name"] == name:
+                return row
+        raise AuthError(f"{name} isn't on this roster.")
+
+    def staff_invite(self, who: Identity, team_id: str) -> dict | None:
+        self._require_team(who, team_id)
+        return self.store.active_staff_invite(team_id)
+
+    def create_staff_invite(self, who: Identity, team_id: str) -> str:
+        """Make a new invite link for the staff, turning off the old one. Returns the token (shown once)."""
+        self._require_team(who, team_id)
+        token = new_token()
+        self.store.add_invite("staff", hash_token(token), datetime.now(timezone.utc) + timedelta(days=STAFF_INVITE_DAYS),
+                              team_id=team_id, created_by=who.user_id, replace=True)
+        return token
+
+    def turn_off_staff_invite(self, who: Identity, team_id: str) -> int:
+        self._require_team(who, team_id)
+        return self.store.revoke_invites("staff", team_id=team_id)
+
+    def create_reset_link(self, who: Identity, team_id: str, name: str) -> str:
+        """A one-time link that lets this RA set a new password (24 hours). Returns the token (shown once)."""
+        self._require_team(who, team_id)
+        row = self._roster_row(team_id, name)
+        if not row["user_id"] or not row["active"]:
+            raise AuthError(f"{name} has no account yet.")
+        token = new_token()
+        self.store.add_invite("reset", hash_token(token), datetime.now(timezone.utc) + timedelta(hours=RESET_HOURS),
+                              user_id=row["user_id"], created_by=who.user_id, replace=True)
+        return token
+
+    # ---- admin ---------------------------------------------------------------------------------------------------
+    def create_grd_invite(self, team_ids: list[str] | None = None, created_by: str | None = None) -> str:
+        """A single-use GRD invite link (14 days). With no team_ids the GRD picks their staff when joining.
+        Returns the token (shown once)."""
+        team_ids = list(team_ids or [])
+        known = {t["id"] for t in self.store.teams()}
+        unknown = [t for t in team_ids if t not in known]
+        if unknown:
+            raise ValueError(f"unknown staff ids: {unknown}")
+        token = new_token()
+        self.store.add_invite("grd", hash_token(token), datetime.now(timezone.utc) + timedelta(days=GRD_INVITE_DAYS),
+                              team_ids=team_ids, created_by=created_by)
+        return token
+
+    def create_admin(self, email: str, name: str | None = None) -> tuple[str, str]:
+        """Make the admin account, or find it if it exists, and return (user_id, token for a one-time set-password
+        link). The account's first password is random and never shown; the admin sets their own with the link."""
+        email = clean_email(email)
+        name = clean_name(name) if name else None
+        acct = self.store.account_by_email(email)
+        if acct is not None and acct["role"] != "admin":
+            raise ValueError(f"{email} already has a {acct['role']} account")
+        if acct is None:
+            user_id = self.auth.find_user_id(email)          # left over from an earlier, half-finished try
+            if user_id is None:
+                user_id = self.auth.create_user(email, secrets.token_urlsafe(24))
+            if not self.store.create_grd_account(user_id, email, [], role="admin", display_name=name):
+                raise ValueError(f"couldn't create the admin account for {email}")
+        else:
+            user_id = acct["user_id"]
+        token = new_token()
+        self.store.add_invite("reset", hash_token(token), datetime.now(timezone.utc) + timedelta(hours=RESET_HOURS),
+                              user_id=user_id, replace=True)
+        return user_id, token
+
+    def _require_admin(self, who: Identity) -> None:
+        if who is None or who.role != "admin":
+            raise PermissionError("Only the admin can do this.")
+
+    def admin_grd_invite(self, who: Identity) -> str:
+        """The admin makes a GRD invite link in the app; the GRD picks their staff when joining."""
+        self._require_admin(who)
+        return self.create_grd_invite(created_by=who.user_id)
+
+    def grd_overview(self, who: Identity) -> dict:
+        """For the admin screen: GRD accounts with their staffs ("Sheehan Staff (East Campus)"), and the GRD invite
+        links."""
+        self._require_admin(who)
+        teams = {t["id"]: t for t in self.store.teams()}
+        accounts = []
+        for a in self.store.grd_accounts():
+            staffs = [f"{teams[t]['name']} ({teams[t]['area']})" for t in a["team_ids"] if t in teams]
+            accounts.append({**a, "staffs": staffs})
+        now = datetime.now(timezone.utc)
+        invites = []
+        for i in self.store.grd_invites():
+            state = ("used" if i["used_at"] else "turned off" if i["revoked_at"]
+                     else "expired" if i["expires_at"] <= now else "open")
+            invites.append({**i, "state": state})
+        return {"accounts": accounts, "invites": invites}
+
+    def ra_overview(self, who: Identity) -> list[dict]:
+        """For the admin screen: every RA account with its roster name and staff ("Good Counsel Staff (East
+        Campus)"), whichever GRD runs that staff, or none."""
+        self._require_admin(who)
+        teams = {t["id"]: t for t in self.store.teams()}
+        out = []
+        for a in self.store.ra_accounts():
+            t = teams.get(a["team_id"])
+            out.append({**a, "staff": f"{t['name']} ({t['area']})" if t else None, "area": t["area"] if t else None})
+        return out
+
+    def admin_remove_ra(self, who: Identity, user_id: str, off_roster: bool = False) -> None:
+        """The admin deletes an RA's account, so they can't sign in and the name is free to claim again. With
+        off_roster, the name is also taken off the staff's roster (its past schedules stay)."""
+        self._require_admin(who)
+        row = next((a for a in self.store.ra_accounts() if a["user_id"] == user_id), None)
+        if row is None:
+            raise AuthError("That isn't an RA account.")
+        self._delete_account(user_id)
+        if off_roster and row["team_id"] and row["active"]:
+            self.store.deactivate_ra(row["team_id"], row["name"])
+
+    def turn_off_grd_invite(self, who: Identity, invite_id: int) -> bool:
+        self._require_admin(who)
+        return self.store.revoke_invite(invite_id, "grd")
+
+    def delete_grd_invite(self, who: Identity, invite_id: int) -> bool:
+        """Delete a GRD invite link from the admin's list (an open one stops working). GRDs who joined with it keep
+        their accounts."""
+        self._require_admin(who)
+        return self.store.delete_invite(invite_id, "grd")
+
+    def set_grd_staff(self, who: Identity, user_id: str, staff: str) -> None:
+        """The admin moves a GRD to a different staff."""
+        self._require_admin(who)
+        acct = self.store.get_account(user_id)
+        if acct is None or acct["role"] != "grd":
+            raise AuthError("That isn't a GRD account.")
+        if staff not in {t["id"] for t in self.store.teams()}:
+            raise AuthError("Pick a staff.")
+        self.store.set_grd_teams(user_id, [staff])
+
+    def remove_grd(self, who: Identity, user_id: str) -> None:
+        """Delete a GRD's account. The admin account can't be removed here."""
+        self._require_admin(who)
+        acct = self.store.get_account(user_id)
+        if acct is None or acct["role"] != "grd":
+            raise AuthError("That isn't a GRD account.")
+        self._delete_account(user_id)

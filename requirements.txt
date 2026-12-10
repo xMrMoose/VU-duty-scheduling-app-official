@@ -1,0 +1,10 @@
+shiny==1.5.1
+pandas==2.2.3
+ortools==9.12.4544
+langchain-core==1.6.0
+langchain-groq==1.1.1
+python-dotenv==1.2.3
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
+tzdata==2026.6
+httpx==0.29.0

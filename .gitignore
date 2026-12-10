@@ -1,0 +1,32 @@
+# Real RA names, emails, availability and schedules never go in the public repo
+data/private/
+
+# Private setup notes
+Official App Setup Checklist.md
+
+# Keys and secrets
+.env
+.env.*
+*.secret
+*.key
+*.pem
+
+# Python and tool caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Deployment and editor files
+rsconnect-python/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Word/Office lock files
+~$*
+
+# Demo video and screen recordings: kept on this computer only, never in the repo
+Demo Recordings/

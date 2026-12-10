@@ -1,0 +1,354 @@
+{
+  "note": "Areas and buildings received 2026-11-15; staff breakdowns for every other area added 2026-11-17; RA counts per hall added 2026-12-06 (staff_size = the sum of ras_by_building). An area contains one or more staffs; a staff is the unit that gets scheduled and covers one or more buildings. A staff can include a building from another area (Moriarty Hall).",
+  "areas": [
+    {
+      "name": "Main Campus",
+      "buildings": [
+        "Alumni Hall",
+        "Austin Hall",
+        "Corr Hall",
+        "Delurey Hall",
+        "Fedigan Hall",
+        "O'Dwyer Hall",
+        "Simpson Hall",
+        "St. Mary's Hall",
+        "Moriarty Hall"
+      ]
+    },
+    {
+      "name": "East Campus",
+      "buildings": [
+        "Sheehan Hall",
+        "Sullivan Hall",
+        "Good Counsel"
+      ]
+    },
+    {
+      "name": "West Campus",
+      "buildings": [
+        "Farley Hall",
+        "Gallen Hall",
+        "Jackson Hall",
+        "Klekotka Hall",
+        "Moulden Hall",
+        "Rudolph Hall",
+        "Welsh Hall",
+        "St. Clare Hall"
+      ]
+    },
+    {
+      "name": "South Campus",
+      "buildings": [
+        "Caughlin Hall",
+        "St. Monica Hall",
+        "St. Katherine Hall",
+        "McGuire Hall",
+        "Stanford Hall"
+      ]
+    },
+    {
+      "name": "The Commons",
+      "buildings": [
+        "McGuinn Hall",
+        "Trinity Hall",
+        "Canon Hall",
+        "Dobbin Hall",
+        "Hovnanian Hall",
+        "Friar Hall"
+      ]
+    },
+    {
+      "name": "Cabrini Campus",
+      "buildings": [
+        "Angelo Hall",
+        "Francesca Hall",
+        "Josephine Hall",
+        "Lecceto Hall",
+        "Nicholas Hall",
+        "Thomas Hall",
+        "Xavier Hall"
+      ]
+    },
+    {
+      "name": "Demo Campus",
+      "buildings": [
+        "Demo Hall"
+      ]
+    }
+  ],
+  "staff_teams": [
+    {
+      "id": "east-good-counsel",
+      "area": "East Campus",
+      "name": "Good Counsel Staff",
+      "buildings": [
+        "Good Counsel"
+      ],
+      "staff_size": 6,
+      "ras_by_building": {
+        "Good Counsel": 6
+      },
+      "weekday_coverage": 1,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "east-sheehan",
+      "area": "East Campus",
+      "name": "Sheehan Staff",
+      "buildings": [
+        "Sheehan Hall"
+      ],
+      "staff_size": 8,
+      "ras_by_building": {
+        "Sheehan Hall": 8
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "east-sullivan",
+      "area": "East Campus",
+      "name": "Sullivan Staff",
+      "buildings": [
+        "Sullivan Hall"
+      ],
+      "staff_size": 8,
+      "ras_by_building": {
+        "Sullivan Hall": 8
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "main-st-marys",
+      "area": "Main Campus",
+      "name": "St. Mary's Staff",
+      "buildings": [
+        "St. Mary's Hall"
+      ],
+      "staff_size": 6,
+      "ras_by_building": {
+        "St. Mary's Hall": 6
+      },
+      "weekday_coverage": 1,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "main-alumni-austin-corr",
+      "area": "Main Campus",
+      "name": "Alumni, Austin & Corr Staff",
+      "buildings": [
+        "Alumni Hall",
+        "Austin Hall",
+        "Corr Hall"
+      ],
+      "staff_size": 8,
+      "ras_by_building": {
+        "Alumni Hall": 3,
+        "Austin Hall": 3,
+        "Corr Hall": 2
+      },
+      "weekday_coverage": 1,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "main-delurey-fedigan",
+      "area": "Main Campus",
+      "name": "Delurey & Fedigan Staff",
+      "buildings": [
+        "Delurey Hall",
+        "Fedigan Hall"
+      ],
+      "staff_size": 6,
+      "ras_by_building": {
+        "Delurey Hall": 3,
+        "Fedigan Hall": 3
+      },
+      "weekday_coverage": 1,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "main-odwyer-simpson",
+      "area": "Main Campus",
+      "name": "O'Dwyer & Simpson Staff",
+      "buildings": [
+        "O'Dwyer Hall",
+        "Simpson Hall"
+      ],
+      "staff_size": 4,
+      "ras_by_building": {
+        "O'Dwyer Hall": 3,
+        "Simpson Hall": 1
+      },
+      "weekday_coverage": 1,
+      "weekend_coverage": 1
+    },
+    {
+      "id": "south-stanford",
+      "area": "South Campus",
+      "name": "Stanford Staff",
+      "buildings": [
+        "Stanford Hall"
+      ],
+      "staff_size": 15,
+      "ras_by_building": {
+        "Stanford Hall": 15
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 3
+    },
+    {
+      "id": "south-caughlin-monica-katherine-mcguire",
+      "area": "South Campus",
+      "name": "Caughlin, St. Monica, St. Katherine & McGuire Staff",
+      "buildings": [
+        "Caughlin Hall",
+        "St. Monica Hall",
+        "St. Katherine Hall",
+        "McGuire Hall"
+      ],
+      "staff_size": 14,
+      "ras_by_building": {
+        "Caughlin Hall": 3,
+        "St. Monica Hall": 4,
+        "St. Katherine Hall": 4,
+        "McGuire Hall": 3
+      },
+      "weekday_coverage": 1,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "commons-mcguinn-trinity-canon-moriarty",
+      "area": "The Commons",
+      "name": "McGuinn, Trinity, Canon & Moriarty Staff",
+      "buildings": [
+        "McGuinn Hall",
+        "Trinity Hall",
+        "Canon Hall",
+        "Moriarty Hall"
+      ],
+      "staff_size": 14,
+      "ras_by_building": {
+        "McGuinn Hall": 3,
+        "Trinity Hall": 5,
+        "Canon Hall": 3,
+        "Moriarty Hall": 3
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 2,
+      "note": "Moriarty Hall is a Main Campus building and its GRD is on the Main Campus staff, but its RAs do duty scheduling with this Commons staff."
+    },
+    {
+      "id": "commons-dobbin-hovnanian-friar",
+      "area": "The Commons",
+      "name": "Dobbin, Hovnanian & Friar Staff",
+      "buildings": [
+        "Dobbin Hall",
+        "Hovnanian Hall",
+        "Friar Hall"
+      ],
+      "staff_size": 13,
+      "ras_by_building": {
+        "Dobbin Hall": 3,
+        "Hovnanian Hall": 6,
+        "Friar Hall": 4
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "cabrini-angelo-francesca-lecceto",
+      "area": "Cabrini Campus",
+      "name": "Angelo, Francesca & Lecceto Staff",
+      "buildings": [
+        "Angelo Hall",
+        "Francesca Hall",
+        "Lecceto Hall"
+      ],
+      "staff_size": 11,
+      "ras_by_building": {
+        "Angelo Hall": 4,
+        "Francesca Hall": 4,
+        "Lecceto Hall": 3
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "cabrini-josephine-nicholas-thomas-xavier",
+      "area": "Cabrini Campus",
+      "name": "Josephine, Nicholas, Thomas & Xavier Staff",
+      "buildings": [
+        "Josephine Hall",
+        "Nicholas Hall",
+        "Thomas Hall",
+        "Xavier Hall"
+      ],
+      "staff_size": 14,
+      "ras_by_building": {
+        "Josephine Hall": 2,
+        "Nicholas Hall": 3,
+        "Thomas Hall": 5,
+        "Xavier Hall": 4
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "west-farley-gallen-klekotka-moulden",
+      "area": "West Campus",
+      "name": "Farley, Gallen, Klekotka & Moulden Staff",
+      "buildings": [
+        "Farley Hall",
+        "Gallen Hall",
+        "Klekotka Hall",
+        "Moulden Hall"
+      ],
+      "staff_size": 12,
+      "ras_by_building": {
+        "Farley Hall": 3,
+        "Gallen Hall": 3,
+        "Klekotka Hall": 3,
+        "Moulden Hall": 3
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "west-jackson-rudolph-welsh-st-clare",
+      "area": "West Campus",
+      "name": "Jackson, Rudolph, Welsh & St. Clare Staff",
+      "buildings": [
+        "Jackson Hall",
+        "Rudolph Hall",
+        "Welsh Hall",
+        "St. Clare Hall"
+      ],
+      "staff_size": 12,
+      "ras_by_building": {
+        "Jackson Hall": 3,
+        "Rudolph Hall": 3,
+        "Welsh Hall": 3,
+        "St. Clare Hall": 3
+      },
+      "weekday_coverage": 2,
+      "weekend_coverage": 2
+    },
+    {
+      "id": "demo-hall",
+      "area": "Demo Campus",
+      "name": "Demo Hall Staff",
+      "buildings": [
+        "Demo Hall"
+      ],
+      "staff_size": 6,
+      "ras_by_building": {
+        "Demo Hall": 6
+      },
+      "weekday_coverage": 1,
+      "weekend_coverage": 2,
+      "demo": true,
+      "note": "Made-up area and staff for the demo GRD and demo RA accounts. Its RAs are made up, it is hidden from GRD sign-up, and nothing real is scheduled here."
+    }
+  ]
+}

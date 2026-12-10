@@ -1,0 +1,41 @@
+# Keeps the free Supabase project from pausing (it pauses after about a week without activity).
+# Runs db/keepalive.py every 3 days: one read-only query. Needs the DATABASE_URL repository secret
+# (Settings > Secrets and variables > Actions). Can also be run by hand from the Actions tab.
+# The second job switches this workflow back on at every run, so GitHub's rule that turns off scheduled jobs in a
+# public repo after 60 days without commits can't stop it. Only that job may change workflows; it runs no repo code.
+name: Keep Supabase awake
+
+on:
+  schedule:
+    - cron: "17 13 */3 * *"     # every 3 days at 13:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "psycopg[binary]==3.3.9"
+      - run: python db/keepalive.py
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+  stay-on:
+    needs: ping
+    if: ${{ !cancelled() }}     # runs even when the database check failed, e.g. before the secret is set
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write          # lets the job switch the workflow back on
+    steps:
+      - name: Keep this schedule from being turned off
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}

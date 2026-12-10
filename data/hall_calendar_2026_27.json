@@ -1,0 +1,98 @@
+{
+  "source": "Villanova Residence Life calendar, https://www.villanova.edu/university/residence-life/residence-life-calendar.html (retrieved 2026-11-15)",
+  "rule": "Halls close at noon on the close date and reopen at noon on the reopen date. The nights from close through the night before reopen are break nights. Break duty is scheduled separately by the GRD and RAs and is left out of the optimizer entirely: no coverage, no fairness counts, no effect on the back-to-back or weekly limits. Regular duty resumes the night of the reopen date. Confirmed 2026-11-15: fall break duty runs Sat Oct 10 through Sat Oct 17, and regular duty resumes Sun Oct 18. A null reopen means closed for the rest of the year. Confirmed 2026-12-10: May 1-7 has regular duty, and the week before Commencement (May 8-16, from Spring Closing) is staffed separately, like break duty.",
+  "closures": [
+    {
+      "name": "Fall Break",
+      "close": "2026-10-10",
+      "reopen": "2026-10-18"
+    },
+    {
+      "name": "Thanksgiving Break",
+      "close": "2026-11-25",
+      "reopen": "2026-11-29"
+    },
+    {
+      "name": "Winter Break",
+      "close": "2026-12-19",
+      "reopen": "2027-01-09"
+    },
+    {
+      "name": "Spring Break",
+      "close": "2027-02-27",
+      "reopen": "2027-03-07"
+    },
+    {
+      "name": "Easter Break",
+      "close": "2027-03-25",
+      "reopen": "2027-03-29"
+    },
+    {
+      "name": "Spring Closing",
+      "close": "2027-05-08",
+      "reopen": null
+    }
+  ],
+  "extra_weekend_nights": [
+    {
+      "date": "2026-09-06",
+      "reason": "Sunday before Labor Day; there are no classes on Labor Day, so the night before counts as a weekend night"
+    },
+    {
+      "date": "2027-01-17",
+      "reason": "Sunday before Martin Luther King Jr. Day; there are no classes on MLK Day, so the night before counts as a weekend night"
+    }
+  ],
+  "other_dates": [
+    {
+      "date": "2026-08-19",
+      "event": "New Student Move-In"
+    },
+    {
+      "date": "2026-08-20",
+      "end": "2026-08-23",
+      "event": "New Student Orientation"
+    },
+    {
+      "date": "2026-08-21",
+      "end": "2026-08-23",
+      "event": "Upperclass Student Move-In"
+    },
+    {
+      "date": "2026-08-24",
+      "event": "Fall semester classes begin"
+    },
+    {
+      "date": "2026-12-10",
+      "event": "Last day of classes"
+    },
+    {
+      "date": "2026-12-11",
+      "event": "Reading day"
+    },
+    {
+      "date": "2027-01-11",
+      "event": "Spring semester classes begin"
+    },
+    {
+      "date": "2027-04-29",
+      "event": "Last day of classes"
+    },
+    {
+      "date": "2027-04-30",
+      "event": "Reading day"
+    },
+    {
+      "date": "2027-05-13",
+      "end": "2027-05-15",
+      "event": "Baccalaureate and Commencement"
+    },
+    {
+      "date": "2027-05-16",
+      "event": "Halls close at 5 p.m. for students approved to remain for Commencement"
+    }
+  ],
+  "pending": [
+    "When regular duty starts at move-in"
+  ]
+}
