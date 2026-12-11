@@ -28,7 +28,7 @@ from stores.postgres import PostgresStore  # noqa: E402
 
 PRIVATE = APP_DIR / "data" / "private"
 DEMO_FILE = PRIVATE / "demo_accounts.md"
-LIVE_URL = "https://jkarst-vu-duty-scheduling-app.share.connect.posit.cloud/"
+LIVE_URL = "https://01a26296-2474-ba73-1385-dae0165d1d83.share.connect.posit.cloud/"
 DEMO_GRD = "grd.demo@example.com"       # example.com is reserved for examples: no real inbox
 DEMO_RA = "ra.demo@example.com"
 DEMO_RA_NAME = "Ana"

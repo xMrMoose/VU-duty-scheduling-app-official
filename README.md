@@ -16,7 +16,7 @@ Accounts come only from invite links; there is no public sign-up. The scheduling
 
 ## Try it
 
-Live app: coming soon.
+Live app: <https://01a26296-2474-ba73-1385-dae0165d1d83.share.connect.posit.cloud/>
 
 For demo access (a made-up staff with made-up RAs), ask the app's admin.
 
