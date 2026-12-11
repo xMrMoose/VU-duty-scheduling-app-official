@@ -16,7 +16,9 @@ Run locally from this folder:  shiny run app.py --reload
 """
 from __future__ import annotations
 
+import logging
 import secrets
+import time
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -24,6 +26,7 @@ from urllib.parse import parse_qs
 from shiny import App, reactive, render, req, ui
 
 from accounts import AccountService, AuthError, FakeAuth, make_auth
+from accounts.service import visitor_address
 from scheduler.catalog import missing_setup
 from scheduler.explain import build_facts, write_note
 from scheduler.ledger import check_rules
@@ -36,6 +39,32 @@ STORE = make_store()
 AUTH = make_auth()                      # Supabase Auth, or None in local demo mode
 LOCAL_MODE = AUTH is None
 ACCOUNTS = AccountService(STORE, AUTH or FakeAuth())
+
+# Refused sign-ins go to the server log (Connect Cloud's Logs panel), with the visitor's address but never the email.
+SIGN_IN_LOG = logging.getLogger("duty.sign_in")
+if not SIGN_IN_LOG.handlers:                     # once, even when --reload imports this module again
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s: %(message)s"))
+    SIGN_IN_LOG.addHandler(_handler)
+    SIGN_IN_LOG.setLevel(logging.INFO)
+    SIGN_IN_LOG.propagate = False
+SIGN_IN_LOG_LINES = 60                   # at most this many lines per 10 minutes, so a flood can't bury the log
+_sign_in_log_window = {"start": float("-inf"), "lines": 0, "dropped": 0}
+
+
+def log_refused_sign_in(msg: str, *args) -> None:
+    """Log one refused sign-in, unless this 10-minute window already has SIGN_IN_LOG_LINES. The number left out is
+    logged at the first refused sign-in after the window ends (so after a burst that stops, it shows up late)."""
+    w, now = _sign_in_log_window, time.monotonic()
+    if now - w["start"] >= 600:
+        if w["dropped"]:
+            SIGN_IN_LOG.warning("%d more refused sign-ins in the last 10 minutes weren't logged", w["dropped"])
+        w.update(start=now, lines=0, dropped=0)
+    if w["lines"] < SIGN_IN_LOG_LINES:
+        w["lines"] += 1
+        SIGN_IN_LOG.warning(msg, *args)
+    else:
+        w["dropped"] += 1
 
 AREA_ORDER = [a["name"] for a in CAMPUS["areas"]]
 # Only staffs with both coverage counts can be scheduled; the rest are listed as not ready on the GRD tab.
@@ -509,7 +538,21 @@ def server(input, output, session):
     @reactive.effect
     @reactive.event(input.si_btn)
     async def _sign_in():
-        await attempt(lambda: ACCOUNTS.sign_in(input.si_email(), input.si_pw()))
+        conn = session.http_conn
+        # Every X-Forwarded-For line, in order: a proxy may add its own line after one the visitor wrote.
+        forwarded = ", ".join(conn.headers.getlist("x-forwarded-for")) or None
+        visitor = visitor_address(forwarded, conn.client.host if conn.client else None)
+
+        def sign_in():
+            try:
+                return ACCOUNTS.sign_in(input.si_email(), input.si_pw(), visitor=visitor)
+            except AuthError as e:          # the Connect Cloud log: who was refused and why, never the email
+                hops = len(forwarded.split(",")) if forwarded else 0
+                log_refused_sign_in("Sign-in refused for %s (X-Forwarded-For entries: %d): %s",
+                                    visitor or "an unknown address", hops, e)
+                raise
+
+        await attempt(sign_in)
 
     @reactive.effect
     @reactive.event(input.j_btn)

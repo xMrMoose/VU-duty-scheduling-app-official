@@ -8,12 +8,14 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from accounts import AccountService, AuthError, FakeAuth  # noqa: E402
-from accounts.service import hash_token  # noqa: E402
+from accounts import AccountService, AuthError, FakeAuth, SupabaseAuth  # noqa: E402
+from accounts.service import (  # noqa: E402
+    LOCKOUT_SECONDS, MAX_FAILS_PER_VISITOR, SignInPaused, hash_token, visitor_address)
 from ui_helpers import ra_colors  # noqa: E402
 from tests.test_store import store  # noqa: E402,F401  (the same store fixture: memory, then Postgres)
 
@@ -180,13 +182,161 @@ def test_removing_an_ra_from_the_roster(svc):
     assert svc.store.roster(svc.store.team(DEMO))[-1] == "Gia"
 
 
-def test_repeated_wrong_passwords_lock_the_email_for_a_while(svc):
+VISITOR_A, VISITOR_B = "203.0.113.7", "198.51.100.9"                  # documentation addresses (RFC 5737)
+
+
+def wrong(svc, email="grd@example.com", visitor=VISITOR_A, times=1):
+    for _ in range(times):
+        with pytest.raises(AuthError, match="don't match"):
+            svc.sign_in(email, "wrong-password", visitor=visitor)
+
+
+def test_repeated_wrong_passwords_pause_that_visitor_not_the_real_user(svc):
     make_grd(svc)
-    for _ in range(5):
-        with pytest.raises(AuthError):
-            svc.sign_in("grd@example.com", "wrong-password")
+    wrong(svc, times=5)
     with pytest.raises(AuthError, match="Too many"):
-        svc.sign_in("grd@example.com", PW)                           # even the right password waits
+        svc.sign_in("grd@example.com", PW, visitor=VISITOR_A)           # even the right password waits
+    assert svc.sign_in("grd@example.com", PW, visitor=VISITOR_B).role == "grd"   # the real user, elsewhere
+
+
+def test_guessing_one_email_from_many_addresses_still_pauses_it(svc):
+    make_grd(svc)
+    for i in range(4):
+        wrong(svc, visitor=f"203.0.113.{10 + i}", times=5)              # 20 in all, 5 from each address
+    with pytest.raises(AuthError, match="Too many"):
+        svc.sign_in("grd@example.com", PW, visitor=VISITOR_B)
+
+
+def test_one_visitor_trying_many_emails_is_paused(svc):
+    make_grd(svc)
+    for i in range(MAX_FAILS_PER_VISITOR):
+        wrong(svc, email=f"guess{i}@example.com")
+    with pytest.raises(AuthError, match="Too many"):
+        svc.sign_in("grd@example.com", PW, visitor=VISITOR_A)
+    assert svc.sign_in("grd@example.com", PW, visitor=VISITOR_B).role == "grd"
+
+
+def test_without_a_visitor_address_the_old_per_email_limit_applies(svc):
+    make_grd(svc)
+    wrong(svc, visitor=None, times=4)
+    assert svc.sign_in("grd@example.com", PW).role == "grd"                 # a success clears those 4
+    wrong(svc, visitor=None, times=5)
+    with pytest.raises(SignInPaused):
+        svc.sign_in("grd@example.com", PW)
+    assert svc.sign_in("grd@example.com", PW, visitor=VISITOR_A).role == "grd"   # a known visitor isn't held up
+    for i in range(MAX_FAILS_PER_VISITOR):
+        wrong(svc, email=f"guess{i}@example.com", visitor=None, times=1)
+    assert svc.sign_in("grd@example.com", PW, visitor=VISITOR_A).role == "grd"   # no per-visitor limit for "unknown"
+
+
+def test_ipv6_visitors_count_by_their_64_block(svc):
+    make_grd(svc)
+    for i in range(5):
+        wrong(svc, visitor=f"2001:db8:1:2::{i + 1}")                     # 5 addresses, one /64
+    with pytest.raises(SignInPaused):
+        svc.sign_in("grd@example.com", PW, visitor="2001:db8:1:2::99")
+    assert svc.sign_in("grd@example.com", PW, visitor="2001:db8:1:3::1").role == "grd"
+
+
+def test_wrong_passwords_stop_counting_after_the_window(svc):
+    make_grd(svc)
+    now = [1000.0]
+    svc.clock = lambda: now[0]
+    wrong(svc, times=5)
+    with pytest.raises(AuthError, match="Too many"):
+        svc.sign_in("grd@example.com", PW, visitor=VISITOR_A)
+    now[0] += LOCKOUT_SECONDS
+    assert svc.sign_in("grd@example.com", PW, visitor=VISITOR_A).role == "grd"
+    assert svc._failures == {}                                          # nothing kept for old attempts
+
+
+def test_signing_in_clears_only_that_visitors_count(svc):
+    make_grd(svc)
+    wrong(svc, times=4)
+    wrong(svc, visitor=VISITOR_B, times=4)
+    svc.sign_in("grd@example.com", PW, visitor=VISITOR_A)
+    assert ("visitor-email", VISITOR_A, "grd@example.com") not in svc._failures
+    assert len(svc._failures[("visitor-email", VISITOR_B, "grd@example.com")]) == 4
+    assert len(svc._failures[("email", "grd@example.com")]) == 8        # other visitors' guesses still count
+
+
+def test_memory_for_wrong_passwords_is_capped_but_keeps_limits_in_force(svc, monkeypatch):
+    make_grd(svc)
+    monkeypatch.setattr("accounts.service.MAX_TRACKED", 30)
+    for i in range(4):
+        wrong(svc, visitor=f"203.0.113.{100 + i}", times=5)              # grd@ reaches its limit of 20
+    for i in range(60):                                                  # then a flood of made-up emails
+        wrong(svc, email=f"guess{i}@example.com", visitor=f"203.0.113.{i}")
+    assert len(svc._failures) <= 30
+    assert ("email", "guess59@example.com") in svc._failures           # the newest are kept
+    with pytest.raises(SignInPaused):                                    # and the flood didn't lift grd@'s limit
+        svc.sign_in("grd@example.com", PW, visitor=VISITOR_B)
+
+
+def test_a_flood_of_made_up_emails_keeps_a_real_emails_count_below_its_limit(svc, monkeypatch):
+    make_grd(svc)
+    monkeypatch.setattr("accounts.service.MAX_TRACKED", 30)
+    for i in range(4):
+        wrong(svc, visitor=f"203.0.113.{100 + i}", times=4 if i < 3 else 1)   # grd@ at 13 of 20
+    for i in range(60):
+        wrong(svc, email=f"guess{i}@example.com", visitor=f"203.0.113.{i}")
+    assert len(svc._failures[("email", "grd@example.com")]) == 13
+
+
+def test_ipv4_written_as_ipv6_counts_as_that_ipv4_visitor(svc):
+    make_grd(svc)
+    wrong(svc, visitor="::ffff:203.0.113.7", times=5)
+    with pytest.raises(SignInPaused):
+        svc.sign_in("grd@example.com", PW, visitor=VISITOR_A)              # the same visitor, 203.0.113.7
+    assert svc.sign_in("grd@example.com", PW, visitor="::ffff:198.51.100.9").role == "grd"
+
+
+# Public DNS resolvers stand in for visitors here: documentation addresses (RFC 5737) aren't public.
+@pytest.mark.parametrize("forwarded, peer, expected", [
+    ("1.1.1.1", "10.0.0.5", "1.1.1.1"),                       # Connect Cloud: the visitor, then private hops
+    ("1.1.1.1, 10.1.2.3, 172.16.0.4", "10.0.0.5", "1.1.1.1"),
+    ("9.9.9.9, 1.1.1.1, 10.1.2.3", "10.0.0.5", "1.1.1.1"),    # a made-up entry on the left is ignored
+    ("1.1.1.1:51234", None, "1.1.1.1"),
+    ("[2001:db8::1]:443, 10.0.0.1", None, None),              # documentation IPv6 isn't public
+    ("2606:4700::1", None, "2606:4700::1"),
+    ("::ffff:1.1.1.1, 10.0.0.1", None, "1.1.1.1"),            # IPv4 written as IPv6 is the IPv4 address
+    ("::ffff:10.0.0.1", None, None),
+    ("not-an-address, 1.1.1.1, 100.64.0.1", None, "1.1.1.1"), # shared (CGNAT) space isn't public
+    (None, "1.1.1.1", "1.1.1.1"),                              # no proxy: the connection itself
+    ("10.1.2.3", "9.9.9.9", None),                             # with the header, never the connection: uvicorn may
+                                                               # have set it from the header's made-up left entry
+    (None, "127.0.0.1", None),                                 # local runs
+    ("", None, None),
+])
+def test_visitor_address_is_the_rightmost_public_one(forwarded, peer, expected):
+    assert visitor_address(forwarded, peer) == expected
+
+
+def _supabase(handler, key="sb_secret_test"):
+    auth = SupabaseAuth("https://example.supabase.co", key)
+    auth.client.close()
+    auth.client = httpx.Client(headers=auth.client.headers, transport=httpx.MockTransport(handler))
+    return auth
+
+
+def test_supabase_sign_in_passes_on_the_visitor_and_explains_its_rate_limit():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("sb-forwarded-for"))
+        if len(seen) == 1:
+            return httpx.Response(200, json={"user": {"id": "u1"}})
+        return httpx.Response(429, json={"error_code": "over_request_rate_limit"})
+
+    auth = _supabase(handler)
+    assert auth.sign_in("ana@example.com", PW, VISITOR_A) == "u1"
+    with pytest.raises(AuthError, match="Signing in failed: too many requests right now"):
+        auth.sign_in("ana@example.com", PW)
+    assert seen == [VISITOR_A, None]                                     # no header without an address
+    legacy = _supabase(lambda r: seen.append(r.headers.get("sb-forwarded-for")) or httpx.Response(400),
+                       key="eyJlegacy")
+    assert legacy.sign_in("ana@example.com", PW, VISITOR_A) is None
+    assert seen[-1] is None                                              # legacy keys can't forward addresses
 
 
 def test_admin_account_is_set_up_with_a_one_time_link(svc):

@@ -15,6 +15,7 @@ Every check of who may do what is here, on the server. Hiding a button in the pa
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 import secrets
 import threading
@@ -30,9 +31,17 @@ STAFF_INVITE_DAYS = 14
 GRD_INVITE_DAYS = 14
 RESET_HOURS = 24
 MIN_PASSWORD = 8
-MAX_FAILED_SIGN_INS = 5          # per email, within the lockout window
+# Wrong passwords count for LOCKOUT_SECONDS. A sign-in waits while any one of these limits is reached:
+MAX_FAILS_PER_VISITOR_EMAIL = 5     # one visitor, one email: someone else can't lock the real user out this way
+MAX_FAILS_PER_EMAIL = 20            # one email, all visitors together: limits guessing from many (or faked) addresses
+MAX_FAILS_PER_VISITOR = 50          # one visitor, all emails: limits trying many accounts (high: campus Wi-Fi shares)
 LOCKOUT_SECONDS = 10 * 60
+MAX_TRACKED = 10_000                # most keys kept in memory, so a flood of made-up emails can't grow it forever
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class SignInPaused(AuthError):
+    """A sign-in refused without checking the password, because a limit on wrong passwords is reached."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +89,32 @@ def clean_name(name: str) -> str:
     return name
 
 
+def visitor_address(forwarded_for: str | None, peer: str | None = None) -> str | None:
+    """The visitor's public IP address, or None if there isn't one (local runs and tests).
+
+    Behind Connect Cloud's proxy, the connection comes from the proxy, and the visitor's address is in the
+    X-Forwarded-For header. Each proxy adds the address it was reached from on the right, and Connect Cloud's own hops
+    are private addresses. Anything further left was sent by the visitor and can be made up, so this takes the
+    rightmost public address: the one Connect Cloud saw. `peer`, the connection's own address, counts only when there
+    is no X-Forwarded-For: uvicorn may already have replaced it with the header's leftmost, made-up entry."""
+    entries = forwarded_for.split(",") if (forwarded_for or "").strip() else [peer or ""]
+    for entry in reversed(entries):
+        entry = entry.strip()
+        if entry.startswith("["):                                    # [IPv6]:port
+            entry = entry[1:].split("]")[0]
+        elif entry.count(":") == 1:                                  # IPv4:port
+            entry = entry.split(":")[0]
+        try:
+            address = ipaddress.ip_address(entry)
+        except ValueError:
+            continue
+        if address.version == 6 and address.ipv4_mapped:            # ::ffff:1.2.3.4 is the IPv4 address 1.2.3.4
+            address = address.ipv4_mapped
+        if address.is_global:
+            return str(address)
+    return None
+
+
 def check_password(password: str, confirm: str | None = None) -> None:
     if len(password or "") < MIN_PASSWORD:
         raise AuthError(f"Use a password of at least {MIN_PASSWORD} characters.")
@@ -91,20 +126,79 @@ class AccountService:
     def __init__(self, store, auth):
         self.store = store
         self.auth = auth
-        self._failures: dict[str, list[float]] = {}
+        self._failures: dict[tuple, list[float]] = {}     # key -> times of recent wrong passwords, oldest key first
         self._lock = threading.Lock()
+        self.clock = time.monotonic                       # tests replace it to step past the window
 
     # ---- sign-in -----------------------------------------------------------------------------------------------
-    def _locked_out(self, email: str) -> bool:
-        now = time.monotonic()
-        with self._lock:
-            recent = [t for t in self._failures.get(email, []) if now - t < LOCKOUT_SECONDS]
-            self._failures[email] = recent
-            return len(recent) >= MAX_FAILED_SIGN_INS
+    # Wrong passwords are counted three ways (see the limits at the top). Without a visitor address (local runs, or a
+    # request with no public address), all such sign-ins count as one visitor for the per-email limit of 5, as before
+    # this file had visitors, but not for the per-visitor limit, which would then cover everyone.
+    _LIMITS = {"email": MAX_FAILS_PER_EMAIL, "visitor-email": MAX_FAILS_PER_VISITOR_EMAIL,
+               "visitor": MAX_FAILS_PER_VISITOR}
 
-    def _record_failure(self, email: str) -> None:
+    @staticmethod
+    def _visitor_key(visitor: str | None) -> str | None:
+        """Who to count as one visitor: the address, or for IPv6 its /64 block, which one household or phone gets."""
+        if not visitor:
+            return None
+        try:
+            address = ipaddress.ip_address(visitor)
+        except ValueError:
+            return visitor
+        if address.version == 6 and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        return str(ipaddress.ip_network(f"{address}/64", strict=False)) if address.version == 6 else str(address)
+
+    @classmethod
+    def _keys(cls, email: str, visitor: str | None) -> list[tuple]:
+        who = cls._visitor_key(visitor)
+        keys: list[tuple] = [("email", email), ("visitor-email", who or "unknown", email)]
+        if who:
+            keys.append(("visitor", who))
+        return keys
+
+    def _recent(self, key: tuple, now: float) -> list[float]:
+        """The key's wrong passwords still inside the window. Drops the key once none are left. Call with the lock."""
+        times = [t for t in self._failures.get(key, ()) if now - t < LOCKOUT_SECONDS]
+        if times:
+            self._failures[key] = times
+        else:
+            self._failures.pop(key, None)
+        return times
+
+    def _locked_out(self, email: str, visitor: str | None) -> bool:
+        now = self.clock()
         with self._lock:
-            self._failures.setdefault(email, []).append(time.monotonic())
+            return any(len(self._recent(k, now)) >= self._LIMITS[k[0]] for k in self._keys(email, visitor))
+
+    def _record_failure(self, email: str, visitor: str | None) -> None:
+        now = self.clock()
+        with self._lock:
+            for k in self._keys(email, visitor):
+                times = self._recent(k, now)
+                self._failures.pop(k, None)                          # re-insert, so the oldest keys stay first
+                self._failures[k] = [*times, now]
+            if len(self._failures) > MAX_TRACKED:
+                self._trim(now)
+
+    def _trim(self, now: float) -> None:
+        """Bring the count of keys down to 90% of MAX_TRACKED, so this runs only now and then. Drops expired keys,
+        then the rest in this order, so flooding the app with made-up emails can't wipe out a real email's count:
+        per-visitor keys before per-email ones, the least used share of their limit first, then the least recently
+        used. Keys at their limit go last. Call with the lock."""
+        for k in list(self._failures):
+            self._recent(k, now)
+        target = MAX_TRACKED * 9 // 10
+
+        def keep_longer(k: tuple) -> tuple:
+            used = len(self._failures[k]) / self._LIMITS[k[0]]
+            return used >= 1, k[0] == "email", used
+
+        for k in sorted(self._failures, key=keep_longer):           # stable: equal keys stay oldest first
+            if len(self._failures) <= target:
+                return
+            del self._failures[k]
 
     def identity(self, user_id: str) -> Identity | None:
         """Who this account is now, or None if it may not sign in (no account, or its roster name was removed)."""
@@ -121,17 +215,19 @@ class AccountService:
             return None
         return Identity(user_id, acct["email"], "ra", ra_team=claim[0], ra_name=claim[1])
 
-    def sign_in(self, email: str, password: str) -> Identity:
+    def sign_in(self, email: str, password: str, visitor: str | None = None) -> Identity:
+        """Check the password with Supabase Auth. `visitor` is the visitor's public address (visitor_address), used
+        for the limits on wrong passwords and passed on to Supabase for its own per-address limit."""
         email = clean_email(email)
-        if self._locked_out(email):
-            raise AuthError("Too many wrong passwords. Wait 10 minutes and try again.")
-        user_id = self.auth.sign_in(email, password or "")
+        if self._locked_out(email, visitor):
+            raise SignInPaused("Too many wrong passwords. Wait 10 minutes and try again.")
+        user_id = self.auth.sign_in(email, password or "", visitor)
         ident = self.identity(user_id) if user_id else None
         if ident is None:
-            self._record_failure(email)
+            self._record_failure(email, visitor)
             raise AuthError("That email and password don't match an account.")
-        with self._lock:
-            self._failures.pop(email, None)
+        with self._lock:                 # only this visitor's count: a success doesn't reset other visitors' guesses
+            self._failures.pop(self._keys(email, visitor)[1], None)
         return ident
 
     # ---- links -------------------------------------------------------------------------------------------------

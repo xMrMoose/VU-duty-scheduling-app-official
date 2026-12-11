@@ -21,7 +21,8 @@ class SupabaseAuth:
     def __init__(self, url: str, secret_key: str, timeout: float = 15.0):
         self.base = url.rstrip("/") + "/auth/v1"
         headers = {"apikey": secret_key}
-        if secret_key.startswith("eyJ"):            # legacy service_role key (a JWT) also goes in Authorization
+        self.legacy_key = secret_key.startswith("eyJ")
+        if self.legacy_key:                         # legacy service_role key (a JWT) also goes in Authorization
             headers["Authorization"] = f"Bearer {secret_key}"
         self.client = httpx.Client(headers=headers, timeout=timeout)
 
@@ -37,6 +38,8 @@ class SupabaseAuth:
                 raise AuthError("That email already has an account.")
             if code == "weak_password" or ("password" in str(msg).lower() and r.status_code == 422):
                 raise AuthError(f"Password not accepted: {msg}")
+            if r.status_code == 429:                # Supabase's own rate limit
+                raise AuthError(f"{what} failed: too many requests right now. Wait a few minutes and try again.")
             raise AuthError(f"{what} failed ({r.status_code}). Try again in a minute.")
         return r.json() if r.content else {}
 
@@ -46,10 +49,16 @@ class SupabaseAuth:
                              json={"email": email, "password": password, "email_confirm": True})
         return self._check(r, "Creating the account")["id"]
 
-    def sign_in(self, email: str, password: str) -> str | None:
-        """The user's id if the email and password match, otherwise None."""
+    def sign_in(self, email: str, password: str, visitor: str | None = None) -> str | None:
+        """The user's id if the email and password match, otherwise None.
+
+        Every sign-in reaches Supabase from this server, so by default Supabase's sign-in rate limit counts the whole
+        app as one address. With the visitor's address in Sb-Forwarded-For (needs a secret key, not a legacy one, and
+        "Enable IP address forwarding" on in the Supabase dashboard, Authentication > Rate Limits), it counts each
+        visitor separately."""
+        headers = {"Sb-Forwarded-For": visitor} if visitor and not self.legacy_key else None
         r = self.client.post(f"{self.base}/token", params={"grant_type": "password"},
-                             json={"email": email, "password": password})
+                             json={"email": email, "password": password}, headers=headers)
         if r.status_code in (400, 401):
             return None
         return self._check(r, "Signing in")["user"]["id"]
@@ -96,7 +105,7 @@ class FakeAuth:
         self.users[uid] = {"email": email, "salt": salt, "hash": self._hash(password, salt)}
         return uid
 
-    def sign_in(self, email, password):
+    def sign_in(self, email, password, visitor=None):
         for uid, u in self.users.items():
             if u["email"] == email and hmac.compare_digest(u["hash"], self._hash(password, u["salt"])):
                 return uid

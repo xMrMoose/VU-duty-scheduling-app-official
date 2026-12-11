@@ -92,7 +92,16 @@ RA names, check that its demo fill is off.
   link can't be rebuilt from it. Staff links expire after 14 days; GRD and reset links work once.
 - Every permission check runs on the server: a GRD only reaches their own staffs, an RA only their own availability.
   Before any save, the app re-checks that the account still exists, so a removed RA is signed out.
-- After 5 wrong passwords for one email, sign-in for that email pauses for 10 minutes.
+- Wrong passwords count for 10 minutes. Sign-in pauses for one visitor on one email after 5, for one email from all
+  visitors together after 20, and for one visitor on any email after 50 (high, because campus Wi-Fi may put many
+  people behind one address). A stranger's 5 wrong guesses pause only the stranger; pausing the real user takes 20,
+  from at least 4 addresses. The visitor is the rightmost public address in `X-Forwarded-For`, the one Connect
+  Cloud's proxy saw (an IPv6 visitor counts by its /64 block). Without one, all sign-ins count as one visitor for the
+  limit of 5 per email, as before.
+- The app passes the visitor's address to Supabase in `Sb-Forwarded-For`, so Supabase's own sign-in rate limit, which
+  is per address, counts each visitor instead of the whole app. That needs **Enable IP address forwarding** on, in
+  the dashboard under Authentication → Rate Limits. Refused sign-ins are logged with the visitor's address, never the
+  email.
 
 ## Keeping the free project awake
 
