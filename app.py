@@ -16,6 +16,7 @@ Run locally from this folder:  shiny run app.py --reload
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import secrets
 import time
@@ -26,7 +27,7 @@ from urllib.parse import parse_qs
 from shiny import App, reactive, render, req, ui
 
 from accounts import AccountService, AuthError, FakeAuth, make_auth
-from accounts.service import visitor_address
+from accounts.service import parse_address, visitor_address
 from scheduler.catalog import missing_setup
 from scheduler.explain import build_facts, write_note
 from scheduler.ledger import check_rules
@@ -50,6 +51,36 @@ if not SIGN_IN_LOG.handlers:                     # once, even when --reload impo
     SIGN_IN_LOG.propagate = False
 SIGN_IN_LOG_LINES = 60                   # at most this many lines per 10 minutes, so a flood can't bury the log
 _sign_in_log_window = {"start": float("-inf"), "lines": 0, "dropped": 0}
+
+
+CLIENT_IP_HEADERS = ("x-real-ip", "cf-connecting-ip", "true-client-ip", "x-client-ip", "x-envoy-external-address",
+                     "fly-client-ip", "fastly-client-ip", "x-appengine-user-ip", "forwarded")
+
+
+def forwarding_check(headers) -> str:
+    """TEMPORARY (S1 follow-up, listed under S1 in the setup checklist): what Connect Cloud's proxies send, to find
+    the entry a visitor can't fake. Each X-Forwarded-For entry with its kind, read as visitor_address reads it; the
+    request's header names (no values); and the values of the usual headers that some platforms set to the visitor's
+    address. Visitors can send any of these, so each value is cut short. Remove once the rule is settled."""
+    def short(value: str) -> str:
+        return value if len(value) <= 64 else value[:64] + "..."
+
+    def kind(address) -> str:
+        if address is None:
+            return "not an address"
+        if address.is_global:
+            return "public"
+        if address in ipaddress.ip_network("100.64.0.0/10"):
+            return "shared"
+        return "private" if address.is_private else "other"
+
+    entries = [e for e in ", ".join(headers.getlist("x-forwarded-for")).split(",") if e.strip()]
+    marked = [f"{short(e.strip())} ({kind(parse_address(e))})" for e in entries[:12]]
+    if len(entries) > 12:
+        marked.append(f"and {len(entries) - 12} more")
+    names = sorted({short(k.lower()) for k in headers.keys()})[:60]
+    extra = {h: short(headers.get(h)) for h in CLIENT_IP_HEADERS if h in headers}
+    return (f"X-Forwarded-For = {' | '.join(marked) or '(none)'}; header names = {names}; other = {extra}")
 
 
 def log_refused_sign_in(msg: str, *args) -> None:
@@ -548,8 +579,12 @@ def server(input, output, session):
                 return ACCOUNTS.sign_in(input.si_email(), input.si_pw(), visitor=visitor)
             except AuthError as e:          # the Connect Cloud log: who was refused and why, never the email
                 hops = len(forwarded.split(",")) if forwarded else 0
-                log_refused_sign_in("Sign-in refused for %s (X-Forwarded-For entries: %d): %s",
-                                    visitor or "an unknown address", hops, e)
+                try:                                                # TEMPORARY, see forwarding_check
+                    check = forwarding_check(conn.headers)
+                except Exception:
+                    check = "forwarding check failed"
+                log_refused_sign_in("Sign-in refused for %s (X-Forwarded-For entries: %d): %s. Forwarding check: %s",
+                                    visitor or "an unknown address", hops, e, check)
                 raise
 
         await attempt(sign_in)

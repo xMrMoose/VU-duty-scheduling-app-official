@@ -99,20 +99,26 @@ def visitor_address(forwarded_for: str | None, peer: str | None = None) -> str |
     is no X-Forwarded-For: uvicorn may already have replaced it with the header's leftmost, made-up entry."""
     entries = forwarded_for.split(",") if (forwarded_for or "").strip() else [peer or ""]
     for entry in reversed(entries):
-        entry = entry.strip()
-        if entry.startswith("["):                                    # [IPv6]:port
-            entry = entry[1:].split("]")[0]
-        elif entry.count(":") == 1:                                  # IPv4:port
-            entry = entry.split(":")[0]
-        try:
-            address = ipaddress.ip_address(entry)
-        except ValueError:
-            continue
-        if address.version == 6 and address.ipv4_mapped:            # ::ffff:1.2.3.4 is the IPv4 address 1.2.3.4
-            address = address.ipv4_mapped
-        if address.is_global:
+        address = parse_address(entry)
+        if address is not None and address.is_global:
             return str(address)
     return None
+
+
+def parse_address(entry: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """One X-Forwarded-For entry as an address, without a port, or None if it isn't one."""
+    entry = entry.strip()
+    if entry.startswith("["):                                        # [IPv6]:port
+        entry = entry[1:].split("]")[0]
+    elif entry.count(":") == 1:                                      # IPv4:port
+        entry = entry.split(":")[0]
+    try:
+        address = ipaddress.ip_address(entry)
+    except ValueError:
+        return None
+    if address.version == 6 and address.ipv4_mapped:                # ::ffff:1.2.3.4 is the IPv4 address 1.2.3.4
+        address = address.ipv4_mapped
+    return address
 
 
 def check_password(password: str, confirm: str | None = None) -> None:
