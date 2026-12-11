@@ -17,6 +17,16 @@ class AuthError(Exception):
     """A sign-in or account step failed. The message is safe to show to the person using the app."""
 
 
+# Supabase's replies that refuse a request without doing it: bad input, bad key, a weak password, its rate limit.
+# Other errors (a proxy's 408, a 5xx) may come after the change was made.
+REFUSED = {400, 401, 403, 422, 429}
+
+
+class PasswordNotSaved(AuthError):
+    """set_password failed and the password certainly wasn't changed: Supabase refused it, or the request never
+    reached Supabase. Any other failure (a timeout, a server error) may have come after the password was saved."""
+
+
 class SupabaseAuth:
     def __init__(self, url: str, secret_key: str, timeout: float = 15.0):
         self.base = url.rstrip("/") + "/auth/v1"
@@ -64,8 +74,18 @@ class SupabaseAuth:
         return self._check(r, "Signing in")["user"]["id"]
 
     def set_password(self, user_id: str, password: str) -> None:
-        self._check(self.client.put(f"{self.base}/admin/users/{user_id}", json={"password": password}),
-                    "Setting the password")
+        try:
+            r = self.client.put(f"{self.base}/admin/users/{user_id}", json={"password": password})
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.WriteError,
+                httpx.WriteTimeout) as e:           # the request never got through
+            raise PasswordNotSaved("Setting the password failed: the sign-in service couldn't be reached. "
+                                   "Try again in a minute.") from e
+        if r.status_code in REFUSED:                # nothing was saved
+            try:
+                self._check(r, "Setting the password")
+            except AuthError as e:
+                raise PasswordNotSaved(str(e)) from e
+        self._check(r, "Setting the password")
 
     def delete_user(self, user_id: str) -> None:
         r = self.client.delete(f"{self.base}/admin/users/{user_id}")
@@ -112,6 +132,8 @@ class FakeAuth:
         return None
 
     def set_password(self, user_id, password):
+        if len(password) < 6:
+            raise PasswordNotSaved("Password not accepted: too short")
         u = self.users[user_id]
         u["salt"] = os.urandom(16)
         u["hash"] = self._hash(password, u["salt"])

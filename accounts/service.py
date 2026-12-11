@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 
 from stores.base import DEMO_TEAM, RA_PALETTE
 
-from .auth import AuthError
+from .auth import AuthError, PasswordNotSaved
 
 STAFF_INVITE_DAYS = 14
 GRD_INVITE_DAYS = 14
@@ -366,9 +366,27 @@ class AccountService:
         if inv is None or inv["kind"] != "reset":
             raise AuthError("This reset link has expired or was already used. Ask your GRD for a new one.")
         check_password(password, confirm)
+        # Use up the link first, so two tries at once can't both get through (the second is told the link was used,
+        # even if the first then fails). If the password certainly wasn't saved, give the link back so the person can
+        # try again. After a timeout or server error it may have been saved, so the link stays used.
         if not self.store.use_invite(inv["id"]):
             raise AuthError("This reset link has expired or was already used. Ask your GRD for a new one.")
-        self.auth.set_password(inv["user_id"], password)
+        try:
+            self.auth.set_password(inv["user_id"], password)
+        except PasswordNotSaved as e:
+            try:
+                reopened = self.store.release_invite(inv["id"])
+                why = "this link was replaced by a newer one in the meantime. Ask your GRD for the newest link."
+            except Exception:
+                log.warning("Couldn't reopen a reset link after the password wasn't saved", exc_info=True)
+                reopened, why = False, "this link can't be used again. Ask your GRD for a new one."
+            if reopened:
+                raise
+            raise AuthError(f"Your password wasn't saved, and {why}") from e
+        except Exception as e:
+            log.warning("Setting a password failed; it may have been saved", exc_info=True)
+            raise AuthError("Something went wrong while saving your new password, and it may have been saved. Try "
+                            "signing in with it. If that doesn't work, ask your GRD for a new link.") from e
         ident = self.identity(inv["user_id"])
         if ident is None:
             raise AuthError("This account can no longer sign in. Ask your GRD.")

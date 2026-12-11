@@ -311,11 +311,19 @@ class BaseStore:
         raise NotImplementedError
 
     def revoke_invites(self, kind: str, team_id: str | None = None, user_id: str | None = None) -> int:
-        """Turn off active links of a kind for a staff or user. Returns how many."""
+        """Turn off the links of a kind for a staff or user, used ones included: a link in the middle of being used
+        may be given back by release_invite(), and must then stay off. Returns how many."""
         raise NotImplementedError
 
     def use_invite(self, invite_id: int) -> bool:
         """Mark a single-use link used. False if it was already used, turned off or expired."""
+        raise NotImplementedError
+
+    def release_invite(self, invite_id: int) -> bool:
+        """Undo use_invite() when the step it guarded certainly didn't happen (Supabase refused the new password), so
+        the link works again. Only the caller whose use_invite() returned True may call this, so a link is still used
+        at most once. A link turned off in the meantime (for example replaced by a newer one) stays off. False if
+        nothing was released."""
         raise NotImplementedError
 
     def active_staff_invite(self, team_id: str) -> dict | None:

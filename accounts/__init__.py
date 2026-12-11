@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from .auth import AuthError, FakeAuth, SupabaseAuth
+from .auth import AuthError, FakeAuth, PasswordNotSaved, SupabaseAuth
 from .service import AccountService, Identity
 
 
@@ -28,4 +28,5 @@ def make_auth():
     return None
 
 
-__all__ = ["AccountService", "AuthError", "FakeAuth", "Identity", "SupabaseAuth", "make_auth", "supabase_settings"]
+__all__ = ["AccountService", "AuthError", "FakeAuth", "Identity", "PasswordNotSaved", "SupabaseAuth",
+ "make_auth", "supabase_settings"]

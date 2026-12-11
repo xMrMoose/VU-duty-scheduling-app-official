@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from accounts import AccountService, AuthError, FakeAuth, SupabaseAuth  # noqa: E402
+from accounts import AccountService, AuthError, FakeAuth, PasswordNotSaved, SupabaseAuth  # noqa: E402
 from accounts.service import (  # noqa: E402
     LOCKOUT_SECONDS, MAX_FAILS_PER_VISITOR, SignInPaused, hash_token, visitor_address)
 from ui_helpers import ra_colors  # noqa: E402
@@ -154,6 +154,136 @@ def test_reset_link_sets_a_new_password_once(svc):
         svc.reset_password(token, "another-pass-1", "another-pass-1")   # used up
     with pytest.raises(AuthError):
         svc.create_reset_link(grd, DEMO, "Brooke")                     # no account yet
+
+
+class FlakyAuth(FakeAuth):
+    """FakeAuth whose next set_password raises `fail`, or first runs `during` (a second try arriving meanwhile)."""
+
+    def __init__(self):
+        super().__init__()
+        self.fail, self.during = None, None
+
+    def set_password(self, user_id, password):
+        if self.during is not None:
+            during, self.during = self.during, None
+            during()
+        if self.fail is not None:
+            fail, self.fail = self.fail, None
+            raise fail
+        super().set_password(user_id, password)
+
+
+@pytest.fixture
+def flaky(store):  # noqa: F811
+    s = AccountService(store, FlakyAuth())
+    store.roster(store.team(DEMO))
+    grd = make_grd(s)
+    s.join_staff(s.create_staff_invite(grd, DEMO), "Ana", "ana@example.com", PW, PW)
+    return s, grd
+
+
+def test_reset_link_still_works_when_the_password_was_not_saved(flaky):
+    svc, grd = flaky
+    token = svc.create_reset_link(grd, DEMO, "Ana")
+    svc.auth.fail = PasswordNotSaved("Password not accepted: too weak")
+    with pytest.raises(PasswordNotSaved):
+        svc.reset_password(token, "brand-new-pass", "brand-new-pass")
+    assert svc.sign_in("ana@example.com", PW).ra_name == "Ana"               # password unchanged
+    assert svc.read_link(token)["kind"] == "reset"                          # and the link still works
+    assert svc.reset_password(token, "brand-new-pass", "brand-new-pass").ra_name == "Ana"
+    assert svc.sign_in("ana@example.com", "brand-new-pass").ra_name == "Ana"
+    with pytest.raises(AuthError):
+        svc.reset_password(token, "another-pass-1", "another-pass-1")       # now used up
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("slow reply"), AuthError("Setting the password failed (502)")],
+                         ids=["timeout", "server-error"])
+def test_reset_link_stays_used_when_the_password_may_have_been_saved(flaky, error):
+    """Supabase may have saved the password before the reply went wrong, so the link must not work a second time."""
+    svc, grd = flaky
+    token = svc.create_reset_link(grd, DEMO, "Ana")
+    svc.auth.fail = error
+    with pytest.raises(AuthError, match="may have been saved"):
+        svc.reset_password(token, "brand-new-pass", "brand-new-pass")
+    assert svc.read_link(token) is None
+
+
+def test_a_refused_password_says_so_when_a_newer_link_replaced_this_one_meanwhile(flaky):
+    svc, grd = flaky
+    old = svc.create_reset_link(grd, DEMO, "Ana")
+    links = []
+    svc.auth.during = lambda: links.append(svc.create_reset_link(grd, DEMO, "Ana"))
+    svc.auth.fail = PasswordNotSaved("Password not accepted: too weak")
+    with pytest.raises(AuthError, match="replaced by a newer one"):
+        svc.reset_password(old, "brand-new-pass", "brand-new-pass")
+    assert svc.read_link(old) is None and svc.read_link(links[0])["kind"] == "reset"
+
+
+def test_reset_link_works_once_even_with_two_tries_at_the_same_moment(flaky):
+    svc, grd = flaky
+    token = svc.create_reset_link(grd, DEMO, "Ana")
+
+    def second_try():
+        with pytest.raises(AuthError):
+            svc.reset_password(token, "second-pass-1", "second-pass-1")
+    svc.auth.during = second_try
+    svc.reset_password(token, "brand-new-pass", "brand-new-pass")
+    assert svc.auth.during is None                                          # the second try did run
+    assert svc.sign_in("ana@example.com", "brand-new-pass").ra_name == "Ana"
+    with pytest.raises(AuthError):
+        svc.sign_in("ana@example.com", "second-pass-1")
+
+
+def test_a_refused_password_says_so_when_the_link_could_not_be_given_back(flaky, monkeypatch):
+    svc, grd = flaky
+    token = svc.create_reset_link(grd, DEMO, "Ana")
+
+    def broken(invite_id):
+        raise RuntimeError("database unreachable")
+    monkeypatch.setattr(svc.store, "release_invite", broken)
+    svc.auth.fail = PasswordNotSaved("Password not accepted: too weak")
+    with pytest.raises(AuthError, match="can't be used again"):
+        svc.reset_password(token, "brand-new-pass", "brand-new-pass")
+    assert svc.read_link(token) is None                                     # stays used: fails closed
+
+
+def test_a_link_replaced_while_in_use_is_not_given_back(flaky):
+    svc, grd = flaky
+    old = svc.create_reset_link(grd, DEMO, "Ana")
+    old_id = svc.store.find_invite(hash_token(old))["id"]
+    assert not svc.store.release_invite(old_id)                             # not used, nothing to give back
+    assert svc.store.use_invite(old_id)
+    assert svc.store.release_invite(old_id) and svc.read_link(old) is not None
+    assert svc.store.use_invite(old_id)
+    new = svc.create_reset_link(grd, DEMO, "Ana")                           # the GRD makes another meanwhile
+    assert not svc.store.release_invite(old_id)                             # the old one stays off
+    assert svc.read_link(old) is None and svc.read_link(new) is not None
+
+
+def test_supabase_set_password_says_when_the_password_certainly_was_not_saved():
+    replies = iter([httpx.Response(422, json={"error_code": "weak_password", "msg": "too weak"}),
+                    httpx.Response(429, json={"error_code": "over_request_rate_limit"}),
+                    httpx.ConnectError("no network"), httpx.WriteError("connection dropped while sending"),
+                    httpx.Response(502), httpx.Response(408), httpx.ReadTimeout("slow reply"),
+                    httpx.Response(200, json={})])
+
+    def handler(request):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    auth = _supabase(handler)
+    for _ in range(4):                                                      # refused, rate limit, never sent (x2)
+        with pytest.raises(PasswordNotSaved):
+            auth.set_password("u1", PW)
+    for _ in range(2):                                                      # 502, a proxy's 408: may have been saved
+        with pytest.raises(AuthError) as unclear:
+            auth.set_password("u1", PW)
+        assert not isinstance(unclear.value, PasswordNotSaved)
+    with pytest.raises(httpx.ReadTimeout):
+        auth.set_password("u1", PW)
+    auth.set_password("u1", PW)                                             # saved
 
 
 def test_removing_a_claim_frees_the_name_and_ends_sign_in(svc):

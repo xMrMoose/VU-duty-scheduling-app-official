@@ -418,7 +418,7 @@ class PostgresStore(BaseStore):
 
     def _revoke(self, cur, kind, team_id, user_id) -> int:
         cur.execute(self._q(
-            "update {s}.invites set revoked_at = now() where kind = %s and revoked_at is null and used_at is null "
+            "update {s}.invites set revoked_at = now() where kind = %s and revoked_at is null "
             "and (%s::text is null or team_id = %s) and (%s::uuid is null or user_id = %s)"),
             (kind, team_id, team_id, user_id, user_id))
         return cur.rowcount
@@ -436,6 +436,13 @@ class PostgresStore(BaseStore):
     def use_invite(self, invite_id):
         with self.pool.connection() as conn, conn.cursor() as cur:
             return self._use_invite(cur, invite_id)
+
+    def release_invite(self, invite_id):
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            # Locks the row, like _revoke does, so a release and a revoke of the same link run one after the other.
+            cur.execute(self._q("update {s}.invites set used_at = null where id = %s and used_at is not null "
+                                "and revoked_at is null"), (invite_id,))
+            return cur.rowcount == 1
 
     def active_staff_invite(self, team_id):
         with self.pool.connection() as conn:

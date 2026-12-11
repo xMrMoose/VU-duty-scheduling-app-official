@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 from datetime import date, datetime, timezone
 
 from .base import CAMPUS, BaseStore
@@ -87,6 +88,7 @@ class MemoryStore(BaseStore):
             self._inactive: set[tuple[str, str]] = set()
             self._colors: dict[tuple[str, str], str] = {}     # (team_id, name) -> picked calendar colour
             self._invites: list[dict] = []
+            self._invite_ids = itertools.count(1)                 # like the table's identity column: never reused
             self._replaces: dict[tuple[str, str], str] = {}   # (team_id, new name) -> the name it took over from
 
     def get_account(self, user_id):
@@ -202,7 +204,7 @@ class MemoryStore(BaseStore):
         self._accounts_init()
         if replace:
             self.revoke_invites(kind, team_id=team_id, user_id=user_id)
-        self._invites.append({"id": len(self._invites) + 1, "kind": kind, "token_hash": token_hash,
+        self._invites.append({"id": next(self._invite_ids), "kind": kind, "token_hash": token_hash,
                               "team_id": team_id, "team_ids": list(team_ids) if team_ids is not None else None,
                               "ra_name": ra_name,
                               "user_id": user_id, "created_by": created_by, "created_at": datetime.now(timezone.utc),
@@ -216,7 +218,7 @@ class MemoryStore(BaseStore):
         self._accounts_init()
         now, n = datetime.now(timezone.utc), 0
         for i in self._invites:
-            if (i["kind"] == kind and i["revoked_at"] is None and i["used_at"] is None
+            if (i["kind"] == kind and i["revoked_at"] is None
                     and (team_id is None or i["team_id"] == team_id) and (user_id is None or i["user_id"] == user_id)):
                 i["revoked_at"] = now
                 n += 1
@@ -228,6 +230,14 @@ class MemoryStore(BaseStore):
         for i in self._invites:
             if i["id"] == invite_id and self._invite_active(i, now):
                 i["used_at"] = now
+                return True
+        return False
+
+    def release_invite(self, invite_id):
+        self._accounts_init()
+        for i in self._invites:
+            if i["id"] == invite_id and i["used_at"] is not None and i["revoked_at"] is None:
+                i["used_at"] = None
                 return True
         return False
 
