@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import logging
 import re
 import secrets
 import threading
@@ -89,20 +90,44 @@ def clean_name(name: str) -> str:
     return name
 
 
+# Fastly, the network in front of Connect Cloud: its published address ranges (https://api.fastly.com/public-ip-list,
+# 2026-12-10). If Fastly adds a range, a visitor reaching it would look like that Fastly server: refresh this list.
+FASTLY_RANGES = tuple(ipaddress.ip_network(n) for n in (
+    "23.235.32.0/20", "43.249.72.0/22", "90.98.0.0/17", "90.98.128.0/18", "103.244.50.0/24", "103.245.222.0/23",
+    "103.245.224.0/24", "104.156.80.0/20", "140.248.64.0/18", "140.248.128.0/17", "146.75.0.0/17", "151.101.0.0/16",
+    "157.52.64.0/18", "167.82.0.0/17", "167.82.128.0/20", "167.82.160.0/20", "167.82.224.0/20", "172.111.64.0/18",
+    "185.31.16.0/22", "199.27.72.0/21", "199.232.0.0/16", "2a04:4e40::/32", "2a04:4e42::/31", "2a04:4e44::/32"))
+_warned_no_fastly = False
+log = logging.getLogger("duty.sign_in")             # app.py sends it to the server log
+
+
 def visitor_address(forwarded_for: str | None, peer: str | None = None) -> str | None:
     """The visitor's public IP address, or None if there isn't one (local runs and tests).
 
-    Behind Connect Cloud's proxy, the connection comes from the proxy, and the visitor's address is in the
-    X-Forwarded-For header. Each proxy adds the address it was reached from on the right, and Connect Cloud's own hops
-    are private addresses. Anything further left was sent by the visitor and can be made up, so this takes the
-    rightmost public address: the one Connect Cloud saw. `peer`, the connection's own address, counts only when there
-    is no X-Forwarded-For: uvicorn may already have replaced it with the header's leftmost, made-up entry."""
-    entries = forwarded_for.split(",") if (forwarded_for or "").strip() else [peer or ""]
-    for entry in reversed(entries):
-        address = parse_address(entry)
-        if address is not None and address.is_global:
-            return str(address)
-    return None
+    On Connect Cloud a request passes through Fastly, then Connect Cloud's own servers, so the visitor's address is in
+    the X-Forwarded-For header. Each hop adds the address it was reached from on the right: Fastly adds the visitor's,
+    Connect Cloud adds the Fastly server's, then its own private addresses (checked on the live app, 2026-12-10).
+    Anything left of the visitor's entry was sent by the visitor and can be made up. So when the rightmost public
+    entry is a Fastly server, the visitor is the entry just left of it, whatever it is: skipping more Fastly entries
+    would let someone use their own Fastly service to put a made-up entry there. Without a Fastly hop (another host,
+    or a range missing from FASTLY_RANGES, which is logged once), the rightmost public entry is the visitor. `peer`,
+    the connection's own address, counts only when there is no X-Forwarded-For: uvicorn may already have replaced it
+    with the header's leftmost, made-up entry."""
+    global _warned_no_fastly
+    raw = forwarded_for.split(",") if (forwarded_for or "").strip() else [peer or ""]
+    entries = [parse_address(e) for e in raw]
+    public = [i for i, a in enumerate(entries) if a is not None and a.is_global]
+    if not public:
+        return None
+    last = entries[public[-1]]
+    if any(last in r for r in FASTLY_RANGES):
+        left = entries[public[-1] - 1] if public[-1] > 0 else None
+        return str(left) if left is not None and left.is_global else None
+    if len(public) > 1 and not _warned_no_fastly:
+        _warned_no_fastly = True
+        log.warning("X-Forwarded-For has public entries left of %s, which isn't in FASTLY_RANGES. If it is a Fastly "
+                    "server, refresh FASTLY_RANGES in accounts/service.py.", last)
+    return str(last)
 
 
 def parse_address(entry: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:

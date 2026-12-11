@@ -293,9 +293,17 @@ def test_ipv4_written_as_ipv6_counts_as_that_ipv4_visitor(svc):
 
 # Public DNS resolvers stand in for visitors here: documentation addresses (RFC 5737) aren't public.
 @pytest.mark.parametrize("forwarded, peer, expected", [
-    ("1.1.1.1", "10.0.0.5", "1.1.1.1"),                       # Connect Cloud: the visitor, then private hops
+    # Connect Cloud, as seen on the live app: the visitor, the Fastly server, then private hops
+    ("1.1.1.1, 151.101.45.121, 10.0.0.1, 10.0.0.2, 100.64.0.1, 10.0.0.3, 10.0.0.4", "10.0.0.5", "1.1.1.1"),
+    ("9.9.9.9, 1.1.1.1, 151.101.45.121, 10.0.0.1", None, "1.1.1.1"),  # a made-up entry on the left is ignored
+    ("2606:4700::1, 2a04:4e42::1, 10.0.0.1", None, "2606:4700::1"),  # IPv6 visitor, IPv6 Fastly server
+    ("9.9.9.9, 151.101.1.1, 151.101.45.121, 10.0.0.1", None, "151.101.1.1"),  # through the visitor's own Fastly
+    ("151.101.45.121, 10.0.0.1", None, None),                 # only the Fastly server: no visitor address
+    ("10.0.0.9, 151.101.45.121, 10.0.0.1", None, None),
+    # Without a Fastly hop: the rightmost public entry
+    ("1.1.1.1", "10.0.0.5", "1.1.1.1"),
     ("1.1.1.1, 10.1.2.3, 172.16.0.4", "10.0.0.5", "1.1.1.1"),
-    ("9.9.9.9, 1.1.1.1, 10.1.2.3", "10.0.0.5", "1.1.1.1"),    # a made-up entry on the left is ignored
+    ("9.9.9.9, 1.1.1.1, 10.1.2.3", "10.0.0.5", "1.1.1.1"),
     ("1.1.1.1:51234", None, "1.1.1.1"),
     ("[2001:db8::1]:443, 10.0.0.1", None, None),              # documentation IPv6 isn't public
     ("2606:4700::1", None, "2606:4700::1"),
@@ -308,7 +316,7 @@ def test_ipv4_written_as_ipv6_counts_as_that_ipv4_visitor(svc):
     (None, "127.0.0.1", None),                                 # local runs
     ("", None, None),
 ])
-def test_visitor_address_is_the_rightmost_public_one(forwarded, peer, expected):
+def test_visitor_address_is_the_entry_fastly_or_the_last_proxy_added(forwarded, peer, expected):
     assert visitor_address(forwarded, peer) == expected
 
 
